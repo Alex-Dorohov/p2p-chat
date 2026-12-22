@@ -3,131 +3,131 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Простой P2P Чат</title>
+<title>Приватный Чат</title>
 <style>
   body { font-family: sans-serif; max-width: 500px; margin: 20px auto; padding: 0 15px; }
   input { width: 100%; box-sizing: border-box; padding: 10px; margin-top: 6px; font-size: 15px; }
   button { padding: 10px 16px; margin-top: 8px; cursor: pointer; background: #0056b3; color: #fff; border: none; border-radius: 4px; }
   button:disabled { background: #ccc; }
-  #chat { border: 1px solid #ccc; height: 260px; overflow-y: auto; padding: 10px; margin: 15px 0; background: #f9f9f9; }
+  #chat { border: 1px solid #ccc; height: 280px; overflow-y: auto; padding: 10px; margin: 15px 0; background: #f9f9f9; }
   .me { color: #0056b3; margin-bottom: 5px; } .peer { color: #218838; margin-bottom: 5px; }
   .sys { color: #666; font-style: italic; font-size: 13px; } .err { color: #c00; font-weight: bold; font-size: 13px; }
   .box { background: #eef2f5; padding: 12px; border-radius: 6px; margin-bottom: 10px; }
 </style>
 </head>
 <body>
-<h2>Простой P2P Чат</h2>
+<h2>Приватный Шифрованный Чат</h2>
 
-<div class="box">
-  <div><strong>1. Ваше имя в сети:</strong></div>
-  <div style="display:flex;gap:8px;">
-    <input type="text" id="myName" placeholder="Например: alex77" style="margin:0">
-    <button id="btnReg" style="margin:0">Войти</button>
-  </div>
+<div id="login" class="box">
+  <label><strong>Общее секретное слово:</strong></label>
+  <input type="text" id="sec" placeholder="Например: saratov-chat-2026">
+  <button id="join">Войти в чат</button>
 </div>
 
-<div class="box" id="callBox" style="display:none;">
-  <div><strong>2. Кому подключаемся (имя друга):</strong></div>
-  <div style="display:flex;gap:8px;">
-    <input type="text" id="peerName" placeholder="Например: drug88" style="margin:0">
-    <button id="btnCall" style="margin:0">Соединить</button>
-  </div>
-</div>
-
-<div id="chat"><div class="sys">Загрузка PeerJS...</div></div>
+<div id="chat"><div class="sys">Загрузка модуля связи...</div></div>
 
 <div style="display:flex;gap:8px;">
-  <input type="text" id="msg" placeholder="Сообщение..." style="margin:0" disabled>
+  <input type="text" id="msg" placeholder="Введите сообщение..." style="margin:0" disabled>
   <button id="send" style="margin:0" disabled>Отправить</button>
 </div>
 
 <script>
-const chat = document.getElementById('chat'), myName = document.getElementById('myName'),
-      btnReg = document.getElementById('btnReg'), callBox = document.getElementById('callBox'),
-      peerName = document.getElementById('peerName'), btnCall = document.getElementById('btnCall'),
+const chat = document.getElementById('chat'), login = document.getElementById('login'),
+      sec = document.getElementById('sec'), join = document.getElementById('join'),
       msg = document.getElementById('msg'), send = document.getElementById('send');
 
-let peer, conn;
+const myId = Math.random().toString(36).slice(2, 10);
+let client, cryptoKey, roomTopic;
+
 const log = (t, c = 'sys') => {
   const d = document.createElement('div'); d.className = c; d.textContent = t;
   chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
 };
 
+// Программная загрузка Paho MQTT
 const s = document.createElement('script');
-s.src = 'https://' + ['unpkg', 'com'].join('.') + '/peerjs@1.5.4/dist/peerjs.min.js';
-s.onload = () => log('Готово! Придумайте себе уникальное имя и нажмите «Войти».');
-s.onerror = () => log('Не удалось загрузить библиотеку PeerJS.', 'err');
+s.src = 'https://' + ['cdnjs', 'cloudflare', 'com'].join('.') + '/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js';
+s.onload = () => log('Готово! Введите общее слово и нажмите «Войти».');
+s.onerror = () => log('Ошибка загрузки скрипта.', 'err');
 document.head.appendChild(s);
 
-function setupConn(c) {
-  conn = c;
-  conn.on('open', () => {
-    log('Соединение установлено! Можно общаться.');
-    msg.disabled = send.disabled = false;
-    msg.focus();
-  });
-  conn.on('data', data => log('Собеседник: ' + data, 'peer'));
-  conn.on('close', () => {
-    log('Соединение закрыто.', 'err');
-    msg.disabled = send.disabled = true;
-  });
+async function setupCrypto(pass) {
+  const enc = new TextEncoder();
+  const h = await crypto.subtle.digest('SHA-256', enc.encode('chat:' + pass));
+  roomTopic = 'alex-chat/' + Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2,'0')).join('').slice(0, 24);
+  const km = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+  cryptoKey = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: enc.encode('salt1'), iterations: 50000, hash: 'SHA-256' },
+    km, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+  );
 }
 
-btnReg.onclick = () => {
-  const id = myName.value.trim();
-  if (id.length < 3) return log('Введите имя (минимум 3 символа).', 'err');
-  btnReg.disabled = myName.disabled = true;
+async function encryptText(text) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const payload = JSON.stringify({ id: myId, text });
+  const enc = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, new TextEncoder().encode(payload));
+  const buf = new Uint8Array(12 + enc.byteLength);
+  buf.set(iv); buf.set(new Uint8Array(enc), 12);
+  return btoa(String.fromCharCode(...buf));
+}
 
-  const pHost = ['0', 'peerjs', 'com'].join('.');
-  const turnHost = ['global', 'relay', 'metered', 'ca'].join('.');
+async function decryptText(b64) {
+  const buf = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, cryptoKey, buf.slice(12));
+  return JSON.parse(new TextDecoder().decode(dec));
+}
 
-  peer = new Peer('alex-chat-' + id, {
-    host: pHost,
-    port: 443,
-    path: '/',
-    secure: true,
-    config: {
-      iceServers: [
-        { urls: 'stun:' + ['stun', 'l', 'google', 'com'].join('.') + ':19302' },
-        { urls: 'turn:' + turnHost + ':443?transport=tcp', username: 'e8dd65b92f62d3e365b07869', credential: '32f028489c6a31d8' }
-      ]
+join.onclick = async () => {
+  const pass = sec.value.trim();
+  if (pass.length < 4) return log('Минимум 4 символа!', 'err');
+  join.disabled = sec.disabled = true;
+  log('Подключение...');
+
+  await setupCrypto(pass);
+  const host = ['broker', 'hivemq', 'com'].join('.');
+  client = new Paho.MQTT.Client(host, 8884, '/mqtt', 'client_' + myId);
+
+  client.onConnectionLost = (res) => {
+    if (res.errorCode !== 0) log('Связь прервана: ' + res.errorMessage, 'err');
+  };
+
+  client.onMessageArrived = async (message) => {
+    try {
+      const data = await decryptText(message.payloadString);
+      if (data.id !== myId) log('Собеседник: ' + data.text, 'peer');
+    } catch (e) {}
+  };
+
+  client.connect({
+    useSSL: true,
+    onSuccess: () => {
+      client.subscribe(roomTopic);
+      login.style.display = 'none';
+      msg.disabled = send.disabled = false;
+      msg.focus();
+      log('Вы в чате! Можно отправлять сообщения (шифрование AES-256 включено).');
+    },
+    onFailure: (err) => {
+      log('Ошибка подключения: ' + err.errorMessage, 'err');
+      join.disabled = sec.disabled = false;
     }
   });
-
-  peer.on('open', () => {
-    log('Вы в сети под именем: ' + id + '. Ждём входящее подключение или введите имя друга.');
-    callBox.style.display = 'block';
-  });
-
-  peer.on('connection', incoming => {
-    log('Входящее подключение от друга!');
-    setupConn(incoming);
-  });
-
-  peer.on('error', err => {
-    log('Ошибка PeerJS: ' + err.type + ' (' + err.message + ')', 'err');
-    btnReg.disabled = myName.disabled = false;
-  });
 };
 
-btnCall.onclick = () => {
-  const target = peerName.value.trim();
-  if (!target) return;
-  log('Подключаемся к ' + target + '...');
-  setupConn(peer.connect('alex-chat-' + target));
-};
-
-const sendMsg = () => {
+const sendMsg = async () => {
   const txt = msg.value.trim();
-  if (txt && conn && conn.open) {
-    conn.send(txt);
-    log('Вы: ' + txt, 'me');
-    msg.value = '';
-  }
+  if (!txt || !client) return;
+  const cipher = await encryptText(txt);
+  const message = new Paho.MQTT.Message(cipher);
+  message.destinationName = roomTopic;
+  client.send(message);
+  log('Вы: ' + txt, 'me');
+  msg.value = '';
 };
 
 send.onclick = sendMsg;
 msg.onkeypress = e => { if (e.key === 'Enter') sendMsg(); };
+sec.onkeypress = e => { if (e.key === 'Enter') join.click(); };
 </script>
 </body>
 </html>
