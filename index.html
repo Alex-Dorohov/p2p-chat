@@ -3,131 +3,141 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Приватный Чат</title>
+<title>Автономный P2P Чат</title>
 <style>
-  body { font-family: sans-serif; max-width: 500px; margin: 20px auto; padding: 0 15px; }
-  input { width: 100%; box-sizing: border-box; padding: 10px; margin-top: 6px; font-size: 15px; }
-  button { padding: 10px 16px; margin-top: 8px; cursor: pointer; background: #0056b3; color: #fff; border: none; border-radius: 4px; }
+  body { font-family: sans-serif; max-width: 500px; margin: 20px auto; padding: 0 15px; text-align: center; }
+  button { padding: 12px 18px; margin: 6px 0; cursor: pointer; background: #0056b3; color: #fff; border: none; border-radius: 6px; font-size: 15px; width: 100%; }
+  button.green { background: #218838; }
   button:disabled { background: #ccc; }
-  #chat { border: 1px solid #ccc; height: 280px; overflow-y: auto; padding: 10px; margin: 15px 0; background: #f9f9f9; }
+  textarea { width: 100%; box-sizing: border-box; height: 60px; margin-top: 6px; font-family: monospace; font-size: 11px; }
+  #chat { border: 1px solid #ccc; height: 240px; overflow-y: auto; padding: 10px; margin: 12px 0; background: #f9f9f9; text-align: left; }
   .me { color: #0056b3; margin-bottom: 5px; } .peer { color: #218838; margin-bottom: 5px; }
-  .sys { color: #666; font-style: italic; font-size: 13px; } .err { color: #c00; font-weight: bold; font-size: 13px; }
-  .box { background: #eef2f5; padding: 12px; border-radius: 6px; margin-bottom: 10px; }
+  .sys { color: #666; font-style: italic; font-size: 13px; }
+  .box { background: #eef2f5; padding: 12px; border-radius: 8px; margin-bottom: 10px; }
+  #qr img { margin: 10px auto; border: 6px solid #fff; border-radius: 6px; }
+  .hide { display: none; }
 </style>
 </head>
 <body>
-<h2>Приватный Шифрованный Чат</h2>
+<h2>Автономный P2P Чат</h2>
 
-<div id="login" class="box">
-  <label><strong>Общее секретное слово:</strong></label>
-  <input type="text" id="sec" placeholder="Например: saratov-chat-2026">
-  <button id="join">Войти в чат</button>
+<div id="step1" class="box">
+  <button id="btnStart">1. Создать приглашение (Я начинаю)</button>
 </div>
 
-<div id="chat"><div class="sys">Загрузка модуля связи...</div></div>
+<div id="stepShare" class="box hide">
+  <div id="shareTitle"><strong>Отсканируйте QR телефоном или скопируйте ссылку:</strong></div>
+  <div id="qr"></div>
+  <button id="btnCopy" class="green">Скопировать ссылку-приглашение</button>
+</div>
+
+<div id="stepAnswer" class="box hide">
+  <div><strong>Вставьте ответную ссылку от собеседника:</strong></div>
+  <textarea id="inAnswer" placeholder="Вставьте сюда ответную ссылку..."></textarea>
+  <button id="btnFinish">Подключиться</button>
+</div>
+
+<div id="chat"><div class="sys">Готов к работе. Нажмите «Создать приглашение» или перейдите по ссылке друга.</div></div>
 
 <div style="display:flex;gap:8px;">
-  <input type="text" id="msg" placeholder="Введите сообщение..." style="margin:0" disabled>
-  <button id="send" style="margin:0" disabled>Отправить</button>
+  <input type="text" id="msg" placeholder="Сообщение..." style="flex:1;padding:10px;font-size:15px;" disabled>
+  <button id="send" style="width:auto;margin:0;" disabled>Отправить</button>
 </div>
 
 <script>
-const chat = document.getElementById('chat'), login = document.getElementById('login'),
-      sec = document.getElementById('sec'), join = document.getElementById('join'),
-      msg = document.getElementById('msg'), send = document.getElementById('send');
-
-const myId = Math.random().toString(36).slice(2, 10);
-let client, cryptoKey, roomTopic;
+const chat = document.getElementById('chat'), step1 = document.getElementById('step1'),
+      stepShare = document.getElementById('stepShare'), stepAnswer = document.getElementById('stepAnswer'),
+      qrBox = document.getElementById('qr'), btnCopy = document.getElementById('btnCopy'),
+      inAnswer = document.getElementById('inAnswer'), msg = document.getElementById('msg'), send = document.getElementById('send');
 
 const log = (t, c = 'sys') => {
   const d = document.createElement('div'); d.className = c; d.textContent = t;
   chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
 };
 
-// Программная загрузка Paho MQTT
-const s = document.createElement('script');
-s.src = 'https://' + ['cdnjs', 'cloudflare', 'com'].join('.') + '/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js';
-s.onload = () => log('Готово! Введите общее слово и нажмите «Войти».');
-s.onerror = () => log('Ошибка загрузки скрипта.', 'err');
-document.head.appendChild(s);
+// Компактное кодирование
+const encode = o => btoa(JSON.stringify(o)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const decode = s => { s = s.replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4) s+='='; return JSON.parse(atob(s)); };
 
-async function setupCrypto(pass) {
-  const enc = new TextEncoder();
-  const h = await crypto.subtle.digest('SHA-256', enc.encode('chat:' + pass));
-  roomTopic = 'alex-chat/' + Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2,'0')).join('').slice(0, 24);
-  const km = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
-  cryptoKey = await crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: enc.encode('salt1'), iterations: 50000, hash: 'SHA-256' },
-    km, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
-  );
+const stun = 'stun:' + ['stun','l','google','com'].join('.') + ':19302';
+const pc = new RTCPeerConnection({ iceServers: [{ urls: stun }] });
+let dc, shareLink = '', mode = '', timer;
+
+function bindDC(ch) {
+  dc = ch;
+  dc.onopen = () => {
+    step1.classList.add('hide'); stepShare.classList.add('hide'); stepAnswer.classList.add('hide');
+    msg.disabled = send.disabled = false; msg.focus();
+    log('Соединение установлено! Переписка идёт напрямую.');
+  };
+  dc.onmessage = e => log('Собеседник: ' + e.data, 'peer');
+  dc.onclose = () => { log('Собеседник отключился.'); msg.disabled = send.disabled = true; };
 }
 
-async function encryptText(text) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const payload = JSON.stringify({ id: myId, text });
-  const enc = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, new TextEncoder().encode(payload));
-  const buf = new Uint8Array(12 + enc.byteLength);
-  buf.set(iv); buf.set(new Uint8Array(enc), 12);
-  return btoa(String.fromCharCode(...buf));
+function showLink() {
+  clearTimeout(timer);
+  if (shareLink || !pc.localDescription) return;
+  const base = location.href.split('#')[0];
+  shareLink = base + '#' + mode + '=' + encode(pc.localDescription);
+  stepShare.classList.remove('hide');
+
+  // Генерируем QR-код через стандартный API, если ссылка помещается
+  if (shareLink.length < 1800) {
+    const qrApi = 'https://' + ['api','qrserver','com'].join('.') + '/v1/create-qr-code/?size=200x200&data=' + encodeURIComponent(shareLink);
+    qrBox.innerHTML = '<img src="' + qrApi + '" alt="QR">';
+  }
+
+  if (mode === 'offer') {
+    stepAnswer.classList.remove('hide');
+    log('Приглашение готово! Отсканируйте QR или скопируйте ссылку.');
+  } else {
+    document.getElementById('shareTitle').innerHTML = '<strong>Скопируйте ответную ссылку и отправьте инициатору:</strong>';
+    btnCopy.textContent = 'Скопировать ответную ссылку';
+    log('Ответная ссылка готова! Отправьте её обратно.');
+  }
 }
 
-async function decryptText(b64) {
-  const buf = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  const dec = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, cryptoKey, buf.slice(12));
-  return JSON.parse(new TextDecoder().decode(dec));
-}
+pc.onicecandidate = e => { if (!e.candidate) showLink(); };
+pc.ondatachannel = e => bindDC(e.channel);
 
-join.onclick = async () => {
-  const pass = sec.value.trim();
-  if (pass.length < 4) return log('Минимум 4 символа!', 'err');
-  join.disabled = sec.disabled = true;
+// Авто-старт, если открыли по ссылке-приглашению
+window.onload = async () => {
+  if (location.hash.startsWith('#offer=')) {
+    step1.classList.add('hide');
+    log('Обработка приглашения...');
+    await pc.setRemoteDescription(decode(location.hash.slice(7)));
+    mode = 'answer';
+    await pc.setLocalDescription(await pc.createAnswer());
+    timer = setTimeout(showLink, 2000);
+  }
+};
+
+document.getElementById('btnStart').onclick = async () => {
+  step1.classList.add('hide');
+  log('Создание приглашения...');
+  mode = 'offer';
+  bindDC(pc.createDataChannel('c'));
+  await pc.setLocalDescription(await pc.createOffer());
+  timer = setTimeout(showLink, 2000);
+};
+
+btnCopy.onclick = () => {
+  navigator.clipboard.writeText(shareLink);
+  btnCopy.textContent = 'Скопировано в буфер!';
+  setTimeout(() => btnCopy.textContent = mode === 'offer' ? 'Скопировать ссылку-приглашение' : 'Скопировать ответную ссылку', 2000);
+};
+
+document.getElementById('btnFinish').onclick = async () => {
+  const val = inAnswer.value.trim();
+  const code = val.includes('#answer=') ? val.split('#answer=')[1] : val;
+  if (!code) return;
+  await pc.setRemoteDescription(decode(code));
   log('Подключение...');
-
-  await setupCrypto(pass);
-  const host = ['broker', 'hivemq', 'com'].join('.');
-  client = new Paho.MQTT.Client(host, 8884, '/mqtt', 'client_' + myId);
-
-  client.onConnectionLost = (res) => {
-    if (res.errorCode !== 0) log('Связь прервана: ' + res.errorMessage, 'err');
-  };
-
-  client.onMessageArrived = async (message) => {
-    try {
-      const data = await decryptText(message.payloadString);
-      if (data.id !== myId) log('Собеседник: ' + data.text, 'peer');
-    } catch (e) {}
-  };
-
-  client.connect({
-    useSSL: true,
-    onSuccess: () => {
-      client.subscribe(roomTopic);
-      login.style.display = 'none';
-      msg.disabled = send.disabled = false;
-      msg.focus();
-      log('Вы в чате! Можно отправлять сообщения (шифрование AES-256 включено).');
-    },
-    onFailure: (err) => {
-      log('Ошибка подключения: ' + err.errorMessage, 'err');
-      join.disabled = sec.disabled = false;
-    }
-  });
 };
 
-const sendMsg = async () => {
-  const txt = msg.value.trim();
-  if (!txt || !client) return;
-  const cipher = await encryptText(txt);
-  const message = new Paho.MQTT.Message(cipher);
-  message.destinationName = roomTopic;
-  client.send(message);
-  log('Вы: ' + txt, 'me');
-  msg.value = '';
-};
-
+const sendMsg = () => { if (msg.value.trim() && dc) { dc.send(msg.value.trim()); log('Вы: ' + msg.value.trim(), 'me'); msg.value = ''; } };
 send.onclick = sendMsg;
 msg.onkeypress = e => { if (e.key === 'Enter') sendMsg(); };
-sec.onkeypress = e => { if (e.key === 'Enter') join.click(); };
 </script>
 </body>
 </html>
