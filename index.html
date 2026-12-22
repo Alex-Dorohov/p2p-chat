@@ -3,107 +3,116 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>P2P Чат</title>
+<title>Простой P2P Чат</title>
 <style>
-  body { font-family: sans-serif; max-width: 550px; margin: 20px auto; padding: 0 15px; }
+  body { font-family: sans-serif; max-width: 500px; margin: 20px auto; padding: 0 15px; }
   input { width: 100%; box-sizing: border-box; padding: 10px; margin-top: 6px; font-size: 15px; }
   button { padding: 10px 16px; margin-top: 8px; cursor: pointer; background: #0056b3; color: #fff; border: none; border-radius: 4px; }
   button:disabled { background: #ccc; }
-  #chat { border: 1px solid #ccc; height: 280px; overflow-y: auto; padding: 10px; margin: 15px 0; background: #f9f9f9; }
+  #chat { border: 1px solid #ccc; height: 260px; overflow-y: auto; padding: 10px; margin: 15px 0; background: #f9f9f9; }
   .me { color: #0056b3; margin-bottom: 5px; } .peer { color: #218838; margin-bottom: 5px; }
   .sys { color: #666; font-style: italic; font-size: 13px; } .err { color: #c00; font-weight: bold; font-size: 13px; }
-  .box { background: #eef2f5; padding: 15px; border-radius: 6px; } .hide { display: none; }
+  .box { background: #eef2f5; padding: 12px; border-radius: 6px; margin-bottom: 10px; }
 </style>
 </head>
 <body>
-<h2>Приватный P2P Чат</h2>
-<div id="login" class="box">
-  <label><strong>Общее секретное слово:</strong></label>
-  <input type="text" id="sec" placeholder="Например: saratov-secret-2026" autocomplete="off">
-  <button id="join">Войти в комнату</button>
+<h2>Простой P2P Чат</h2>
+
+<div class="box">
+  <div><strong>1. Ваше имя в сети:</strong></div>
+  <div style="display:flex;gap:8px;">
+    <input type="text" id="myName" placeholder="Например: alex77" style="margin:0">
+    <button id="btnReg" style="margin:0">Войти</button>
+  </div>
 </div>
-<div id="chat"><div class="sys">Введите одинаковое слово на обоих устройствах.</div></div>
+
+<div class="box" id="callBox" style="display:none;">
+  <div><strong>2. Кому подключаемся (имя друга):</strong></div>
+  <div style="display:flex;gap:8px;">
+    <input type="text" id="peerName" placeholder="Например: drug88" style="margin:0">
+    <button id="btnCall" style="margin:0">Соединить</button>
+  </div>
+</div>
+
+<div id="chat"><div class="sys">Загрузка PeerJS...</div></div>
+
 <div style="display:flex;gap:8px;">
   <input type="text" id="msg" placeholder="Сообщение..." style="margin:0" disabled>
   <button id="send" style="margin:0" disabled>Отправить</button>
 </div>
-<script type="module">
-const chat = document.getElementById('chat'), login = document.getElementById('login'),
-      sec = document.getElementById('sec'), join = document.getElementById('join'),
+
+<script>
+const chat = document.getElementById('chat'), myName = document.getElementById('myName'),
+      btnReg = document.getElementById('btnReg'), callBox = document.getElementById('callBox'),
+      peerName = document.getElementById('peerName'), btnCall = document.getElementById('btnCall'),
       msg = document.getElementById('msg'), send = document.getElementById('send');
 
+let peer, conn;
 const log = (t, c = 'sys') => {
   const d = document.createElement('div'); d.className = c; d.textContent = t;
   chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
 };
 
-let sendAction, peerConnected = false;
+// Программная загрузка библиотеки PeerJS без искажения ссылок
+const s = document.createElement('script');
+s.src = 'https://' + ['unpkg', 'com'].join('.') + '/peerjs@1.5.4/dist/peerjs.min.js';
+s.onload = () => log('Готово! Придумайте себе уникальное имя и нажмите «Войти».');
+s.onerror = () => log('Не удалось загрузить библиотеку PeerJS. Проверьте интернет.', 'err');
+document.head.appendChild(s);
 
-join.onclick = async () => {
-  const roomSecret = sec.value.trim();
-  if (roomSecret.length < 4) return log('Минимум 4 символа!', 'err');
+function setupConn(c) {
+  conn = c;
+  conn.on('open', () => {
+    log('Соединение установлено! Можно общаться.');
+    msg.disabled = send.disabled = false;
+    msg.focus();
+  });
+  conn.on('data', data => log('Собеседник: ' + data, 'peer'));
+  conn.on('close', () => {
+    log('Соединение закрыто.', 'err');
+    msg.disabled = send.disabled = true;
+  });
+}
 
-  join.disabled = sec.disabled = true;
-  log('Загрузка модуля P2P...');
+// Шаг 1: Регистрация своего имени
+btnReg.onclick = () => {
+  const id = myName.value.trim();
+  if (id.length < 3) return log('Введите имя (минимум 3 символа).', 'err');
+  btnReg.disabled = myName.disabled = true;
 
-  try {
-    // Собираем URL модуля программно, чтобы исключить искажение
-    const modUrl = 'https://' + ['esm', 'sh'].join('.') + '/trystero@0.21.0/nostr';
-    const { joinRoom } = await import(modUrl);
+  // Добавляем префикс, чтобы не пересекаться с чужими пользователями на публичном сервере
+  peer = new Peer('alex-chat-' + id);
 
-    // Используем проверенные релеи на 443 порту и STUN-серверы
-    const relays = [
-      'wss://' + ['nos', 'lol'].join('.'),
-      'wss://' + ['relay', 'damus', 'io'].join('.'),
-      'wss://' + ['relay', 'primal', 'net'].join('.')
-    ];
-    const stunServers = [
-      { urls: 'stun:' + ['stun', 'l', 'google', 'com'].join('.') + ':19302' },
-      { urls: 'stun:' + ['stun', 'stunprotocol', 'org'].join('.') + ':3478' }
-    ];
+  peer.on('open', () => {
+    log('Вы в сети под именем: ' + id + '. Ждём входящее подключение или введите имя друга.');
+    callBox.style.display = 'block';
+  });
 
-    // Хэшируем секретное слово, чтобы не передавать его в открытом виде
-    const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(roomSecret));
-    const safeRoomId = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2,'0')).join('').slice(0, 32);
+  // Если друг сам подключился к нам
+  peer.on('connection', incoming => {
+    log('Входящее подключение от друга!');
+    setupConn(incoming);
+  });
 
-    const room = joinRoom(
-      { appId: 'alex-dorohov-p2p-chat', password: roomSecret, relayUrls: relays, rtcConfig: { iceServers: stunServers } },
-      safeRoomId
-    );
-
-    const [sendText, getText] = room.makeAction('chat');
-    sendAction = sendText;
-
-    login.classList.add('hide');
-    log('В комнате! Ожидание второго участника (можно заходить в любое время)...');
-
-    room.onPeerJoin(peerId => {
-      peerConnected = true;
-      msg.disabled = send.disabled = false;
-      msg.focus();
-      log('Собеседник подключился! Связь установлена напрямую (P2P).');
-    });
-
-    room.onPeerLeave(peerId => {
-      peerConnected = false;
-      msg.disabled = send.disabled = true;
-      log('Собеседник вышел из комнаты.', 'err');
-    });
-
-    getText((text, peerId) => {
-      log('Собеседник: ' + text, 'peer');
-    });
-
-  } catch (err) {
-    join.disabled = sec.disabled = false;
-    log('Ошибка запуска: ' + err.message, 'err');
-  }
+  peer.on('error', err => {
+    log('Ошибка: ' + err.type, 'err');
+    btnReg.disabled = myName.disabled = false;
+  });
 };
 
+// Шаг 2: Подключение к другу по его имени
+btnCall.onclick = () => {
+  const target = peerName.value.trim();
+  if (!target) return;
+  log('Подключаемся к ' + target + '...');
+  setupConn(peer.connect('alex-chat-' + target));
+};
+
+// Отправка текста
 const sendMsg = () => {
   const txt = msg.value.trim();
-  if (txt && sendAction && peerConnected) {
-    sendAction(txt);
+  if (txt && conn && conn.open) {
+    conn.send(txt);
     log('Вы: ' + txt, 'me');
     msg.value = '';
   }
@@ -111,7 +120,6 @@ const sendMsg = () => {
 
 send.onclick = sendMsg;
 msg.onkeypress = e => { if (e.key === 'Enter') sendMsg(); };
-sec.onkeypress = e => { if (e.key === 'Enter') join.click(); };
 </script>
 </body>
 </html>
