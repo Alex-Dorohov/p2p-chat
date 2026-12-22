@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>P2P Чат</title>
+<script src="https://unpkg.com"></script>
 <style>
   body { font-family: sans-serif; max-width: 550px; margin: 20px auto; padding: 0 15px; }
   input { width: 100%; box-sizing: border-box; padding: 10px; margin-top: 6px; font-size: 15px; }
@@ -32,12 +33,12 @@ const chat = document.getElementById('chat'), login = document.getElementById('l
       sec = document.getElementById('sec'), join = document.getElementById('join'),
       msg = document.getElementById('msg'), send = document.getElementById('send');
 
-const ntfy = 'https://' + ['ntfy', 'sh'].join('.');
+const brokerUrl = 'wss://' + ['broker', 'emqx', 'io'].join('.') + ':8084/mqtt';
 const stun1 = 'stun:' + ['stun', 'l', 'google', 'com'].join('.') + ':19302';
 const stun2 = 'stun:' + ['stun', 'stunprotocol', 'org'].join('.') + ':3478';
 
 const myId = Math.random().toString(36).slice(2, 10);
-let pc, dc, key, topic, es, pingTimer, iceTimer, ok = false, busy = false, sentSDP = false;
+let pc, dc, key, topic, client, pingTimer, iceTimer, ok = false, busy = false, sentSDP = false;
 
 const log = (t, c = 'sys') => {
   const d = document.createElement('div'); d.className = c; d.textContent = t;
@@ -47,13 +48,13 @@ const log = (t, c = 'sys') => {
 async function initCrypto(pass) {
   const enc = new TextEncoder(), raw = enc.encode(pass);
   const h = await crypto.subtle.digest('SHA-256', enc.encode('room:' + pass));
-  topic = 'p2p-' + Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2,'0')).join('').slice(0,24);
+  topic = 'webrtc/p2p/' + Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2,'0')).join('').slice(0,24);
   const km = await crypto.subtle.importKey('raw', raw, 'PBKDF2', false, ['deriveKey']);
   key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: enc.encode('s1'), iterations: 50000, hash: 'SHA-256' }, km, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 
 async function pack(obj) {
-  obj.ts = Date.now(); // Уникальная метка времени, чтобы сервер не склеивал повторы
+  obj.ts = Date.now();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const c = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj)));
   const res = new Uint8Array(12 + c.byteLength); res.set(iv); res.set(new Uint8Array(c), 12);
@@ -67,25 +68,18 @@ async function unpack(b64) {
 }
 
 async function post(obj) {
+  if (!client || !client.connected) return;
   obj.id = myId;
-  try {
-    const res = await fetch(ntfy + '/' + topic, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: await pack(obj)
-    });
-    if (!res.ok) log('Ошибка отправки в буфер: ' + res.status, 'err');
-  } catch (e) {
-    log('Сетевая ошибка буфера: ' + e.message, 'err');
-  }
+  client.publish(topic, await pack(obj));
 }
 
 function bindDC(ch) {
   dc = ch;
   dc.onopen = () => {
-    ok = true; clearInterval(pingTimer); clearTimeout(iceTimer); if (es) es.close();
+    ok = true; clearInterval(pingTimer); clearTimeout(iceTimer);
+    if (client) client.end(); // Отключаемся от брокера, дальше только прямой P2P
     login.classList.add('hide'); msg.disabled = send.disabled = false; msg.focus();
-    log('P2P соединение установлено! Буфер отключён.');
+    log('P2P соединение установлено! Брокер отключён.');
   };
   dc.onmessage = e => log('Собеседник: ' + e.data, 'peer');
   dc.onclose = () => { log('Собеседник отключился.', 'err'); msg.disabled = send.disabled = true; };
@@ -123,7 +117,7 @@ async function onSignal(txt) {
         await pc.setLocalDescription(await pc.createOffer());
         iceTimer = setTimeout(flushSDP, 2500);
       } else if (myId < m.id) {
-        log('Собеседник обнаружен! Ждём от него приглашение...');
+        log('Собеседник обнаружен! Ожидание приглашения...');
         await post({ t: 'hi' });
       }
     } else if (m.t === 'offer' && myId < m.id) {
@@ -141,23 +135,31 @@ async function onSignal(txt) {
 join.onclick = async () => {
   const s = sec.value.trim();
   if (s.length < 4) return log('Минимум 4 символа!', 'err');
+  if (typeof mqtt === 'undefined') return log('Не загрузилась библиотека связи. Обновите страницу.', 'err');
+
   join.disabled = sec.disabled = true;
-  log('Подготовка ключей...');
+  log('Подготовка ключей шифрования...');
   await initCrypto(s);
-  
-  es = new EventSource(ntfy + '/' + topic + '/sse?since=10s');
-  es.onopen = async () => {
-    log('В комнате. Ожидание собеседника...');
-    await post({ t: 'hi' });
-    pingTimer = setInterval(() => { if (!ok && !busy) post({ t: 'hi' }); }, 3500);
-  };
-  es.onmessage = e => {
-    try {
-      const d = JSON.parse(e.data);
-      if (d.event === 'message' && d.message) onSignal(d.message);
-    } catch (err) {}
-  };
-  es.onerror = () => { if (!ok) log('Нет связи с буфером (проверьте доступность ntfy.sh).', 'err'); };
+
+  log('Подключение к сигнальному брокеру...');
+  client = mqtt.connect(brokerUrl);
+
+  client.on('connect', () => {
+    client.subscribe(topic, async (err) => {
+      if (err) return log('Ошибка подписки: ' + err.message, 'err');
+      log('В комнате. Ожидание собеседника...');
+      await post({ t: 'hi' });
+      pingTimer = setInterval(() => { if (!ok && !busy) post({ t: 'hi' }); }, 3500);
+    });
+  });
+
+  client.on('message', (t, message) => {
+    if (t === topic) onSignal(message.toString());
+  });
+
+  client.on('error', (err) => {
+    if (!ok) log('Ошибка брокера: ' + err.message, 'err');
+  });
 };
 
 const sendMsg = () => { if (msg.value.trim() && dc) { dc.send(msg.value.trim()); log('Вы: ' + msg.value.trim(), 'me'); msg.value = ''; } };
