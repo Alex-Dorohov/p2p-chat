@@ -5,30 +5,33 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Автономный P2P Чат</title>
 <style>
-  body { font-family: sans-serif; max-width: 500px; margin: 20px auto; padding: 0 15px; text-align: center; }
-  button { padding: 12px 18px; margin: 6px 0; cursor: pointer; background: #0056b3; color: #fff; border: none; border-radius: 6px; font-size: 15px; width: 100%; }
+  body { font-family: sans-serif; max-width: 500px; margin: 15px auto; padding: 0 12px; text-align: center; }
+  button { padding: 12px; margin: 6px 0; cursor: pointer; background: #0056b3; color: #fff; border: none; border-radius: 6px; font-size: 15px; width: 100%; }
   button.green { background: #218838; }
   button:disabled { background: #ccc; }
-  textarea { width: 100%; box-sizing: border-box; height: 60px; margin-top: 6px; font-family: monospace; font-size: 11px; }
-  #chat { border: 1px solid #ccc; height: 240px; overflow-y: auto; padding: 10px; margin: 12px 0; background: #f9f9f9; text-align: left; }
+  textarea { width: 100%; box-sizing: border-box; height: 65px; margin-top: 6px; font-family: monospace; font-size: 12px; padding: 8px; border: 1px solid #bbb; border-radius: 4px; }
+  #chat { border: 1px solid #ccc; height: 220px; overflow-y: auto; padding: 10px; margin: 12px 0; background: #f9f9f9; text-align: left; }
   .me { color: #0056b3; margin-bottom: 5px; } .peer { color: #218838; margin-bottom: 5px; }
   .sys { color: #666; font-style: italic; font-size: 13px; }
   .box { background: #eef2f5; padding: 12px; border-radius: 8px; margin-bottom: 10px; }
-  #qr img { margin: 10px auto; border: 6px solid #fff; border-radius: 6px; }
+  #qr img { margin: 8px auto; border: 6px solid #fff; border-radius: 6px; max-width: 100%; }
   .hide { display: none; }
 </style>
 </head>
 <body>
 <h2>Автономный P2P Чат</h2>
 
-<div id="step1" class="box">
+<div id="stepStart" class="box">
   <button id="btnStart">1. Создать приглашение (Я начинаю)</button>
+  <div style="margin: 8px 0; color: #555; font-size: 13px;">— ИЛИ —</div>
+  <textarea id="inOffer" placeholder="2. Если вам прислали ссылку/код — вставьте её сюда..."></textarea>
+  <button id="btnAcceptOffer" class="green">Принять приглашение</button>
 </div>
 
 <div id="stepShare" class="box hide">
-  <div id="shareTitle"><strong>Отсканируйте QR телефоном или скопируйте ссылку:</strong></div>
+  <div id="shareTitle"><strong>Отсканируйте QR или скопируйте ссылку:</strong></div>
   <div id="qr"></div>
-  <button id="btnCopy" class="green">Скопировать ссылку-приглашение</button>
+  <button id="btnCopy" class="green">Скопировать ссылку</button>
 </div>
 
 <div id="stepAnswer" class="box hide">
@@ -37,7 +40,7 @@
   <button id="btnFinish">Подключиться</button>
 </div>
 
-<div id="chat"><div class="sys">Готов к работе. Нажмите «Создать приглашение» или перейдите по ссылке друга.</div></div>
+<div id="chat"><div class="sys">Готов к работе. Выберите действие выше.</div></div>
 
 <div style="display:flex;gap:8px;">
   <input type="text" id="msg" placeholder="Сообщение..." style="flex:1;padding:10px;font-size:15px;" disabled>
@@ -45,17 +48,17 @@
 </div>
 
 <script>
-const chat = document.getElementById('chat'), step1 = document.getElementById('step1'),
+const chat = document.getElementById('chat'), stepStart = document.getElementById('stepStart'),
       stepShare = document.getElementById('stepShare'), stepAnswer = document.getElementById('stepAnswer'),
       qrBox = document.getElementById('qr'), btnCopy = document.getElementById('btnCopy'),
-      inAnswer = document.getElementById('inAnswer'), msg = document.getElementById('msg'), send = document.getElementById('send');
+      inOffer = document.getElementById('inOffer'), inAnswer = document.getElementById('inAnswer'),
+      msg = document.getElementById('msg'), send = document.getElementById('send');
 
 const log = (t, c = 'sys') => {
   const d = document.createElement('div'); d.className = c; d.textContent = t;
   chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
 };
 
-// Компактное кодирование
 const encode = o => btoa(JSON.stringify(o)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const decode = s => { s = s.replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4) s+='='; return JSON.parse(atob(s)); };
 
@@ -66,9 +69,9 @@ let dc, shareLink = '', mode = '', timer;
 function bindDC(ch) {
   dc = ch;
   dc.onopen = () => {
-    step1.classList.add('hide'); stepShare.classList.add('hide'); stepAnswer.classList.add('hide');
+    stepStart.classList.add('hide'); stepShare.classList.add('hide'); stepAnswer.classList.add('hide');
     msg.disabled = send.disabled = false; msg.focus();
-    log('Соединение установлено! Переписка идёт напрямую.');
+    log('Соединение установлено! Можно общаться.');
   };
   dc.onmessage = e => log('Собеседник: ' + e.data, 'peer');
   dc.onclose = () => { log('Собеседник отключился.'); msg.disabled = send.disabled = true; };
@@ -81,7 +84,6 @@ function showLink() {
   shareLink = base + '#' + mode + '=' + encode(pc.localDescription);
   stepShare.classList.remove('hide');
 
-  // Генерируем QR-код через стандартный API, если ссылка помещается
   if (shareLink.length < 1800) {
     const qrApi = 'https://' + ['api','qrserver','com'].join('.') + '/v1/create-qr-code/?size=200x200&data=' + encodeURIComponent(shareLink);
     qrBox.innerHTML = '<img src="' + qrApi + '" alt="QR">';
@@ -89,31 +91,38 @@ function showLink() {
 
   if (mode === 'offer') {
     stepAnswer.classList.remove('hide');
-    log('Приглашение готово! Отсканируйте QR или скопируйте ссылку.');
+    log('Приглашение готово! Скопируйте ссылку или отсканируйте QR.');
   } else {
-    document.getElementById('shareTitle').innerHTML = '<strong>Скопируйте ответную ссылку и отправьте инициатору:</strong>';
+    document.getElementById('shareTitle').innerHTML = '<strong>Скопируйте ответную ссылку и отправьте обратно:</strong>';
     btnCopy.textContent = 'Скопировать ответную ссылку';
-    log('Ответная ссылка готова! Отправьте её обратно.');
+    log('Ответная ссылка готова! Отправьте её инициатору.');
   }
+}
+
+async function processOffer(rawText) {
+  const code = rawText.includes('#offer=') ? rawText.split('#offer=')[1].trim() : rawText.trim();
+  if (!code) return;
+  stepStart.classList.add('hide');
+  log('Обработка приглашения...');
+  await pc.setRemoteDescription(decode(code));
+  mode = 'answer';
+  await pc.setLocalDescription(await pc.createAnswer());
+  timer = setTimeout(showLink, 2000);
 }
 
 pc.onicecandidate = e => { if (!e.candidate) showLink(); };
 pc.ondatachannel = e => bindDC(e.channel);
 
-// Авто-старт, если открыли по ссылке-приглашению
-window.onload = async () => {
-  if (location.hash.startsWith('#offer=')) {
-    step1.classList.add('hide');
-    log('Обработка приглашения...');
-    await pc.setRemoteDescription(decode(location.hash.slice(7)));
-    mode = 'answer';
-    await pc.setLocalDescription(await pc.createAnswer());
-    timer = setTimeout(showLink, 2000);
-  }
+// Автоматический запуск, если ссылка всё-таки открылась по прямому клику
+window.onload = () => {
+  if (location.hash.startsWith('#offer=')) processOffer(location.hash);
 };
 
+// Ручная вставка приглашения (удобно на телефоне)
+document.getElementById('btnAcceptOffer').onclick = () => processOffer(inOffer.value);
+
 document.getElementById('btnStart').onclick = async () => {
-  step1.classList.add('hide');
+  stepStart.classList.add('hide');
   log('Создание приглашения...');
   mode = 'offer';
   bindDC(pc.createDataChannel('c'));
@@ -124,7 +133,7 @@ document.getElementById('btnStart').onclick = async () => {
 btnCopy.onclick = () => {
   navigator.clipboard.writeText(shareLink);
   btnCopy.textContent = 'Скопировано в буфер!';
-  setTimeout(() => btnCopy.textContent = mode === 'offer' ? 'Скопировать ссылку-приглашение' : 'Скопировать ответную ссылку', 2000);
+  setTimeout(() => btnCopy.textContent = mode === 'offer' ? 'Скопировать ссылку' : 'Скопировать ответную ссылку', 2000);
 };
 
 document.getElementById('btnFinish').onclick = async () => {
