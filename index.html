@@ -27,175 +27,88 @@
   <input type="text" id="msg" placeholder="Сообщение..." style="margin:0" disabled>
   <button id="send" style="margin:0" disabled>Отправить</button>
 </div>
-<script>
+<script type="module">
 const chat = document.getElementById('chat'), login = document.getElementById('login'),
       sec = document.getElementById('sec'), join = document.getElementById('join'),
       msg = document.getElementById('msg'), send = document.getElementById('send');
-
-// 3 независимых открытых релея на стандартном 443 порту (работают как обычный HTTPS)
-const relays = [
-  'wss://' + ['nos', 'lol'].join('.'),
-  'wss://' + ['relay', 'damus', 'io'].join('.'),
-  'wss://' + ['relay', 'primal', 'net'].join('.')
-];
-
-const stun1 = 'stun:' + ['stun', 'l', 'google', 'com'].join('.') + ':19302';
-const stun2 = 'stun:' + ['stun', 'stunprotocol', 'org'].join('.') + ':3478';
-
-const myId = 'u_' + Math.random().toString(36).slice(2, 10);
-let pc, dc, key, roomTag, sockets = [], pingTimer, iceTimer, ok = false, busy = false, sentSDP = false, activeRelays = 0;
 
 const log = (t, c = 'sys') => {
   const d = document.createElement('div'); d.className = c; d.textContent = t;
   chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
 };
 
-const enc = new TextEncoder(), dec = new TextDecoder();
-
-async function initCrypto(pass) {
-  const raw = enc.encode(pass);
-  const h = await crypto.subtle.digest('SHA-256', enc.encode('room:' + pass));
-  roomTag = Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2,'0')).join('').slice(0,32);
-  const km = await crypto.subtle.importKey('raw', raw, 'PBKDF2', false, ['deriveKey']);
-  key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: enc.encode('s1'), iterations: 50000, hash: 'SHA-256' }, km, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-}
-
-async function pack(obj) {
-  obj.ts = Date.now();
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const c = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj)));
-  const res = new Uint8Array(12 + c.byteLength); res.set(iv); res.set(new Uint8Array(c), 12);
-  return btoa(String.fromCharCode(...res));
-}
-
-async function unpack(b64) {
-  const b = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  const d = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0,12) }, key, b.slice(12));
-  return JSON.parse(dec.decode(d));
-}
-
-// Отправка зашифрованного сообщения во все живые релеи (простой JSON-формат Nostr ephemeral event kind 20000)
-async function post(obj) {
-  obj.id = myId;
-  const cipher = await pack(obj);
-  // Используем стандартный валидный тестовый pubkey для эфемерного события, так как реальная защита — наш AES-256 внутри content
-  const ev = {
-    id: Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b => b.toString(16).padStart(2,'0')).join(''),
-    pubkey: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
-    created_at: Math.floor(Date.now() / 1000),
-    kind: 20000,
-    tags: [['t', roomTag]],
-    content: cipher,
-    sig: '0'.repeat(128)
-  };
-  const frame = JSON.stringify(['EVENT', ev]);
-  sockets.forEach(s => { if (s.readyState === 1) s.send(frame); });
-}
-
-function bindDC(ch) {
-  dc = ch;
-  dc.onopen = () => {
-    ok = true; clearInterval(pingTimer); clearTimeout(iceTimer);
-    sockets.forEach(s => s.close()); // Закрываем все релеи, дальше только прямой P2P
-    login.classList.add('hide'); msg.disabled = send.disabled = false; msg.focus();
-    log('P2P соединение установлено! Внешние релеи отключены.');
-  };
-  dc.onmessage = e => log('Собеседник: ' + e.data, 'peer');
-  dc.onclose = () => { log('Собеседник отключился.', 'err'); msg.disabled = send.disabled = true; };
-}
-
-async function flushSDP() {
-  clearTimeout(iceTimer);
-  if (!sentSDP && pc && pc.localDescription) {
-    sentSDP = true;
-    log('Отправка сетевого ключа (' + pc.localDescription.type + ')...');
-    await post({ t: pc.localDescription.type, sdp: pc.localDescription });
-  }
-}
-
-function makePC() {
-  if (pc) pc.close();
-  sentSDP = false;
-  pc = new RTCPeerConnection({ iceServers: [{ urls: stun1 }, { urls: stun2 }] });
-  pc.ondatachannel = e => bindDC(e.channel);
-  pc.onicecandidate = e => { if (!e.candidate) flushSDP(); };
-  pc.oniceconnectionstatechange = () => log('Статус P2P: ' + pc.iceConnectionState);
-}
-
-async function onSignal(txt) {
-  if (ok) return;
-  try {
-    const m = await unpack(txt.trim());
-    if (m.id === myId) return;
-
-    if (m.t === 'hi') {
-      if (myId > m.id && !busy) {
-        busy = true;
-        log('Собеседник обнаружен! Создание приглашения...');
-        makePC(); bindDC(pc.createDataChannel('c'));
-        await pc.setLocalDescription(await pc.createOffer());
-        iceTimer = setTimeout(flushSDP, 2500);
-      } else if (myId < m.id) {
-        log('Собеседник обнаружен! Ожидание приглашения...');
-        await post({ t: 'hi' });
-      }
-    } else if (m.t === 'offer' && myId < m.id) {
-      log('Приглашение получено! Генерация ответа...');
-      makePC(); await pc.setRemoteDescription(m.sdp);
-      await pc.setLocalDescription(await pc.createAnswer());
-      iceTimer = setTimeout(flushSDP, 2500);
-    } else if (m.t === 'answer' && myId > m.id && pc && pc.signalingState === 'have-local-offer') {
-      log('Ответ принят! Соединяемся...');
-      await pc.setRemoteDescription(m.sdp);
-    }
-  } catch (e) {}
-}
+let sendAction, peerConnected = false;
 
 join.onclick = async () => {
-  const s = sec.value.trim();
-  if (s.length < 4) return log('Минимум 4 символа!', 'err');
+  const roomSecret = sec.value.trim();
+  if (roomSecret.length < 4) return log('Минимум 4 символа!', 'err');
 
   join.disabled = sec.disabled = true;
-  log('Подготовка ключей шифрования...');
-  await initCrypto(s);
+  log('Загрузка модуля P2P...');
 
-  log('Подключение к сигнальным узлам (порт 443)...');
-  let failedCount = 0;
+  try {
+    // Собираем URL модуля программно, чтобы исключить искажение
+    const modUrl = 'https://' + ['esm', 'sh'].join('.') + '/trystero@0.21.0/nostr';
+    const { joinRoom } = await import(modUrl);
 
-  relays.forEach(url => {
-    const ws = new WebSocket(url);
-    sockets.push(ws);
+    // Используем проверенные релеи на 443 порту и STUN-серверы
+    const relays = [
+      'wss://' + ['nos', 'lol'].join('.'),
+      'wss://' + ['relay', 'damus', 'io'].join('.'),
+      'wss://' + ['relay', 'primal', 'net'].join('.')
+    ];
+    const stunServers = [
+      { urls: 'stun:' + ['stun', 'l', 'google', 'com'].join('.') + ':19302' },
+      { urls: 'stun:' + ['stun', 'stunprotocol', 'org'].join('.') + ':3478' }
+    ];
 
-    ws.onopen = async () => {
-      activeRelays++;
-      // Подписываемся на нашу зашифрованную комнату
-      ws.send(JSON.stringify(['REQ', 'sub1', { '#t': [roomTag], limit: 5 }]));
-      if (activeRelays === 1) {
-        log('Связь установлена! Ожидание собеседника...');
-        await post({ t: 'hi' });
-        pingTimer = setInterval(() => { if (!ok && !busy) post({ t: 'hi' }); }, 3500);
-      }
-    };
+    // Хэшируем секретное слово, чтобы не передавать его в открытом виде
+    const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(roomSecret));
+    const safeRoomId = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2,'0')).join('').slice(0, 32);
 
-    ws.onmessage = e => {
-      try {
-        const msg = JSON.parse(e.data);
-        if (msg[0] === 'EVENT' && msg[2] && msg[2].content) {
-          onSignal(msg[2].content);
-        }
-      } catch (err) {}
-    };
+    const room = joinRoom(
+      { appId: 'alex-dorohov-p2p-chat', password: roomSecret, relayUrls: relays, rtcConfig: { iceServers: stunServers } },
+      safeRoomId
+    );
 
-    ws.onerror = () => {
-      failedCount++;
-      if (failedCount === relays.length && activeRelays === 0) {
-        log('Не удалось подключиться ни к одному релею. Возможно, работает строгий VPN или прокси.', 'err');
-      }
-    };
-  });
+    const [sendText, getText] = room.makeAction('chat');
+    sendAction = sendText;
+
+    login.classList.add('hide');
+    log('В комнате! Ожидание второго участника (можно заходить в любое время)...');
+
+    room.onPeerJoin(peerId => {
+      peerConnected = true;
+      msg.disabled = send.disabled = false;
+      msg.focus();
+      log('Собеседник подключился! Связь установлена напрямую (P2P).');
+    });
+
+    room.onPeerLeave(peerId => {
+      peerConnected = false;
+      msg.disabled = send.disabled = true;
+      log('Собеседник вышел из комнаты.', 'err');
+    });
+
+    getText((text, peerId) => {
+      log('Собеседник: ' + text, 'peer');
+    });
+
+  } catch (err) {
+    join.disabled = sec.disabled = false;
+    log('Ошибка запуска: ' + err.message, 'err');
+  }
 };
 
-const sendMsg = () => { if (msg.value.trim() && dc) { dc.send(msg.value.trim()); log('Вы: ' + msg.value.trim(), 'me'); msg.value = ''; } };
+const sendMsg = () => {
+  const txt = msg.value.trim();
+  if (txt && sendAction && peerConnected) {
+    sendAction(txt);
+    log('Вы: ' + txt, 'me');
+    msg.value = '';
+  }
+};
+
 send.onclick = sendMsg;
 msg.onkeypress = e => { if (e.key === 'Enter') sendMsg(); };
 sec.onkeypress = e => { if (e.key === 'Enter') join.click(); };
