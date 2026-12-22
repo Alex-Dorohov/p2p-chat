@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>P2P WebRTC Чат</title>
+  <style>
+    body { font-family: sans-serif; max-width: 600px; margin: 20px auto; padding: 0 15px; line-height: 1.5; }
+    input[type="text"] { width: 100%; box-sizing: border-box; padding: 8px; margin-top: 5px; font-family: monospace; font-size: 12px; }
+    button { padding: 9px 14px; margin-top: 8px; cursor: pointer; background: #0056b3; color: white; border: none; border-radius: 4px; }
+    button:hover { background: #004494; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    .btn-copy { background: #28a745; }
+    .btn-copy:hover { background: #218838; }
+    #chatBox { border: 1px solid #ccc; height: 280px; overflow-y: auto; padding: 10px; margin: 15px 0; background: #f9f9f9; border-radius: 4px; }
+    .msg-me { color: #0056b3; margin-bottom: 6px; }
+    .msg-peer { color: #218838; margin-bottom: 6px; }
+    .sys { color: #666; font-style: italic; font-size: 13px; margin-bottom: 4px; }
+    .err { color: #c00; font-weight: bold; font-size: 13px; }
+    .panel { background: #eef2f5; padding: 12px; border-radius: 6px; margin-bottom: 12px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+  <h2>Приватный P2P Чат</h2>
+
+  <!-- Панель 1: Старт (для Инициатора) -->
+  <div id="panelStart" class="panel">
+    <p style="margin: 0 0 8px 0;"><strong>1. Создать комнату:</strong> нажмите кнопку, чтобы получить ссылку для друга.</p>
+    <button id="btnCreate">Создать ссылку-приглашение</button>
+  </div>
+
+  <!-- Панель 2: Ссылка для отправки собеседнику -->
+  <div id="panelShare" class="panel hidden">
+    <p id="shareInstruction" style="margin: 0 0 5px 0; font-weight: bold;">Отправьте эту ссылку собеседнику:</p>
+    <input type="text" id="shareUrl" readonly>
+    <button id="btnCopy" class="btn-copy">Скопировать ссылку</button>
+  </div>
+
+  <!-- Панель 3: Вставка ответной ссылки (только для Инициатора) -->
+  <div id="panelAcceptAnswer" class="panel hidden">
+    <p style="margin: 0 0 5px 0;"><strong>2. Завершение:</strong> вставьте ответную ссылку, которую прислал друг:</p>
+    <input type="text" id="answerInput" placeholder="Вставьте ссылку вида https://...#answer=...">
+    <button id="btnConnect">Подключиться</button>
+  </div>
+
+  <div id="chatBox"><div class="sys">Инициализация...</div></div>
+
+  <div style="display: flex; gap: 8px;">
+    <input type="text" id="msgInput" placeholder="Введите сообщение..." style="margin-top: 0;" disabled>
+    <button id="btnSend" style="margin-top: 0; white-space: nowrap;" disabled>Отправить</button>
+  </div>
+
+  <script>
+    const chatBox = document.getElementById('chatBox');
+    const panelStart = document.getElementById('panelStart');
+    const panelShare = document.getElementById('panelShare');
+    const panelAcceptAnswer = document.getElementById('panelAcceptAnswer');
+    const shareUrl = document.getElementById('shareUrl');
+    const shareInstruction = document.getElementById('shareInstruction');
+    const answerInput = document.getElementById('answerInput');
+    const msgInput = document.getElementById('msgInput');
+    const btnSend = document.getElementById('btnSend');
+
+    function log(text, cls = 'sys') {
+      const div = document.createElement('div');
+      div.className = cls;
+      div.textContent = text;
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    // Безопасное кодирование в URL (без символов +, /, =)
+    function encodeData(obj) {
+      return btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function decodeData(str) {
+      str = str.replace(/-/g, '+').replace(/_/g, '/');
+      while (str.length % 4) str += '=';
+      return JSON.parse(atob(str));
+    }
+
+    const host1 = ['stun', 'l', 'google', 'com'].join('.');
+    const host2 = ['stun', 'stunprotocol', 'org'].join('.');
+
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: 'stun:' + host1 + ':19302' },
+        { urls: 'stun:' + host2 + ':3478' }
+      ]
+    });
+
+    let dataChannel;
+    let iceTimer;
+    let currentType = ''; // 'offer' или 'answer'
+
+    function setupDataChannel(channel) {
+      dataChannel = channel;
+      dataChannel.onopen = () => {
+        log('Соединение установлено! Переписка идёт напрямую (P2P).');
+        panelStart.classList.add('hidden');
+        panelShare.classList.add('hidden');
+        panelAcceptAnswer.classList.add('hidden');
+        msgInput.disabled = false;
+        btnSend.disabled = false;
+        msgInput.focus();
+      };
+      dataChannel.onmessage = (e) => log('Собеседник: ' + e.data, 'msg-peer');
+      dataChannel.onclose = () => {
+        log('Собеседник отключился.', 'err');
+        msgInput.disabled = true;
+        btnSend.disabled = true;
+      };
+    }
+
+    function finishGathering() {
+      clearTimeout(iceTimer);
+      if (shareUrl.value || !pc.localDescription) return;
+
+      const baseUrl = window.location.href.split('#')[0];
+      const encoded = encodeData(pc.localDescription);
+      shareUrl.value = baseUrl + '#' + currentType + '=' + encoded;
+
+      panelShare.classList.remove('hidden');
+      if (currentType === 'offer') {
+        shareInstruction.textContent = 'Шаг 1. Отправьте эту ссылку другу:';
+        panelAcceptAnswer.classList.remove('hidden');
+        log('Ссылка-приглашение готова! Скопируйте её и отправьте собеседнику.');
+      } else {
+        shareInstruction.textContent = 'Отправьте эту ответную ссылку обратно другу:';
+        log('Ответная ссылка готова! Отправьте её инициатору и дождитесь подключения.');
+      }
+    }
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate === null) finishGathering();
+    };
+
+    pc.ondatachannel = (e) => setupDataChannel(e.channel);
+
+    // Проверка: открыта ли страница по ссылке с приглашением (#offer=...)
+    window.onload = async () => {
+      const hash = window.location.hash;
+      if (hash.startsWith('#offer=')) {
+        panelStart.classList.add('hidden');
+        log('Обнаружено приглашение! Генерация ответной ссылки...');
+        try {
+          const offerDesc = decodeData(hash.replace('#offer=', ''));
+          await pc.setRemoteDescription(offerDesc);
+          currentType = 'answer';
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          iceTimer = setTimeout(finishGathering, 3500);
+        } catch (err) {
+          log('Ошибка чтения ссылки-приглашения: ' + err.message, 'err');
+        }
+      } else {
+        log('Готов к работе. Нажмите «Создать ссылку-приглашение».');
+      }
+    };
+
+    // Кнопка создания приглашения (Инициатор)
+    document.getElementById('btnCreate').onclick = async () => {
+      panelStart.classList.add('hidden');
+      log('Формирование ссылки-приглашения (подождите 2-3 сек)...');
+      currentType = 'offer';
+      setupDataChannel(pc.createDataChannel('chat'));
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      iceTimer = setTimeout(finishGathering, 3500);
+    };
+
+    // Кнопка принятия ответной ссылки (Инициатор)
+    document.getElementById('btnConnect').onclick = async () => {
+      try {
+        const rawUrl = answerInput.value.trim();
+        const hashPart = rawUrl.includes('#answer=') ? rawUrl.split('#answer=')[1] : rawUrl;
+        if (!hashPart) return log('Вставьте корректную ответную ссылку!', 'err');
+
+        const answerDesc = decodeData(hashPart);
+        await pc.setRemoteDescription(answerDesc);
+        log('Ответ принят, установка прямого соединения...');
+      } catch (err) {
+        log('Не удалось прочитать ответную ссылку: ' + err.message, 'err');
+      }
+    };
+
+    // Копирование ссылки в буфер обмена
+    document.getElementById('btnCopy').onclick = () => {
+      shareUrl.select();
+      navigator.clipboard.writeText(shareUrl.value);
+      const btn = document.getElementById('btnCopy');
+      btn.textContent = 'Скопировано!';
+      setTimeout(() => btn.textContent = 'Скопировать ссылку', 2000);
+    };
+
+    // Отправка сообщения
+    function sendMessage() {
+      const text = msgInput.value.trim();
+      if (!text || !dataChannel) return;
+      dataChannel.send(text);
+      log('Вы: ' + text, 'msg-me');
+      msgInput.value = '';
+    }
+
+    btnSend.onclick = sendMessage;
+    msgInput.onkeypress = (e) => { if (e.key === 'Enter') sendMessage(); };
+  </script>
+</body>
+</html>
+ 
