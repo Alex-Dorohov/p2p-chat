@@ -22,7 +22,7 @@
   <input type="text" id="sec" placeholder="Например: saratov-secret-2026" autocomplete="off">
   <button id="join">Войти в комнату</button>
 </div>
-<div id="chat"><div class="sys">Введите одинаковое слово на обоих устройствах.</div></div>
+<div id="chat"><div class="sys">Введите одинаковое слово. Кто зайдёт первым — просто ждёт второго.</div></div>
 <div style="display:flex;gap:8px;">
   <input type="text" id="msg" placeholder="Сообщение..." style="margin:0" disabled>
   <button id="send" style="margin:0" disabled>Отправить</button>
@@ -34,7 +34,7 @@ const chat = document.getElementById('chat'), login = document.getElementById('l
 const ntfy = 'https://' + ['ntfy', 'sh'].join('.'),
       stuns = ['stun:' + ['stun','l','google','com'].join('.') + ':19302', 'stun:' + ['stun','stunprotocol','org'].join('.') + ':3478'];
 const myId = Math.random().toString(36).slice(2, 10);
-let pc, dc, key, topic, es, isOfferer = false, ok = false;
+let pc, dc, key, topic, es, pingTimer, ok = false, busy = false;
 
 const log = (t, c = 'sys') => {
   const d = document.createElement('div'); d.className = c; d.textContent = t;
@@ -66,12 +66,17 @@ const post = async (obj) => { obj.id = myId; await fetch(ntfy + '/' + topic, { m
 
 function bindDC(ch) {
   dc = ch;
-  dc.onopen = () => { ok = true; if (es) es.close(); login.classList.add('hide'); msg.disabled = send.disabled = false; msg.focus(); log('P2P соединение установлено! Буфер отключён.'); };
+  dc.onopen = () => {
+    ok = true; clearInterval(pingTimer); if (es) es.close();
+    login.classList.add('hide'); msg.disabled = send.disabled = false; msg.focus();
+    log('P2P соединение установлено! Сервер-буфер отключён.');
+  };
   dc.onmessage = e => log('Собеседник: ' + e.data, 'peer');
   dc.onclose = () => { log('Собеседник отключился.', 'err'); msg.disabled = send.disabled = true; };
 }
 
 function makePC() {
+  if (pc) pc.close();
   pc = new RTCPeerConnection({ iceServers: stuns.map(u => ({ urls: u })) });
   pc.ondatachannel = e => bindDC(e.channel);
   pc.onicecandidate = async e => { if (!e.candidate && pc.localDescription) await post({ t: pc.localDescription.type, sdp: pc.localDescription }); };
@@ -82,13 +87,22 @@ async function onSignal(txt) {
   try {
     const m = await unpack(txt.trim());
     if (m.id === myId) return;
-    if (m.t === 'hi' && isOfferer) {
-      log('Собеседник найден! Отправка приглашения...'); makePC(); bindDC(pc.createDataChannel('c'));
-      await pc.setLocalDescription(await pc.createOffer());
-    } else if (m.t === 'offer' && !isOfferer) {
-      log('Приглашение получено! Ответ...'); makePC(); await pc.setRemoteDescription(m.sdp);
+
+    // Кто имеет больший случайный ID, тот всегда инициатор (исключает конфликт при одновременном входе)
+    if (m.t === 'hi') {
+      if (myId > m.id && !busy) {
+        busy = true;
+        log('Собеседник в сети! Отправка приглашения...');
+        makePC(); bindDC(pc.createDataChannel('c'));
+        await pc.setLocalDescription(await pc.createOffer());
+      } else if (myId < m.id) {
+        await post({ t: 'hi' }); // Подтверждаем своё присутствие
+      }
+    } else if (m.t === 'offer' && myId < m.id) {
+      log('Приглашение получено! Ответ...');
+      makePC(); await pc.setRemoteDescription(m.sdp);
       await pc.setLocalDescription(await pc.createAnswer());
-    } else if (m.t === 'answer' && isOfferer && pc) {
+    } else if (m.t === 'answer' && myId > m.id && pc && pc.signalingState === 'have-local-offer') {
       await pc.setRemoteDescription(m.sdp);
     }
   } catch (e) {}
@@ -97,15 +111,17 @@ async function onSignal(txt) {
 join.onclick = async () => {
   const s = sec.value.trim();
   if (s.length < 4) return log('Минимум 4 символа!', 'err');
-  join.disabled = sec.disabled = true; log('Шифрование ключа...');
+  join.disabled = sec.disabled = true; log('Подключение к комнате...');
   await initCrypto(s);
-  es = new EventSource(ntfy + '/' + topic + '/sse?since=30s');
+  es = new EventSource(ntfy + '/' + topic + '/sse?since=10s');
   es.onopen = async () => {
-    log('Поиск собеседника...'); isOfferer = true; await post({ t: 'hi' });
-    setTimeout(async () => { if (!ok && (!pc || pc.signalingState === 'stable')) { isOfferer = false; await post({ t: 'hi' }); log('Ожидание второго участника...'); } }, 1500);
+    log('Ожидание собеседника (можно заходить в любое время)...');
+    await post({ t: 'hi' });
+    // Каждые 4 секунды тихо проверяем, не зашёл ли второй участник
+    pingTimer = setInterval(() => { if (!ok && !busy) post({ t: 'hi' }); }, 4000);
   };
   es.onmessage = e => { try { const d = JSON.parse(e.data); if (d.event === 'message') onSignal(d.message); } catch (err) {} };
-  es.onerror = () => { if (!ok) log('Ошибка связи с буфером.', 'err'); };
+  es.onerror = () => { if (!ok) log('Переподключение к буферу...', 'sys'); };
 };
 
 const sendMsg = () => { if (msg.value.trim() && dc) { dc.send(msg.value.trim()); log('Вы: ' + msg.value.trim(), 'me'); msg.value = ''; } };
