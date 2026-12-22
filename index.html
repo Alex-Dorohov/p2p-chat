@@ -53,11 +53,10 @@ const log = (t, c = 'sys') => {
   chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
 };
 
-// Программная загрузка библиотеки PeerJS без искажения ссылок
 const s = document.createElement('script');
 s.src = 'https://' + ['unpkg', 'com'].join('.') + '/peerjs@1.5.4/dist/peerjs.min.js';
 s.onload = () => log('Готово! Придумайте себе уникальное имя и нажмите «Войти».');
-s.onerror = () => log('Не удалось загрузить библиотеку PeerJS. Проверьте интернет.', 'err');
+s.onerror = () => log('Не удалось загрузить библиотеку PeerJS.', 'err');
 document.head.appendChild(s);
 
 function setupConn(c) {
@@ -74,33 +73,43 @@ function setupConn(c) {
   });
 }
 
-// Шаг 1: Регистрация своего имени
 btnReg.onclick = () => {
   const id = myName.value.trim();
   if (id.length < 3) return log('Введите имя (минимум 3 символа).', 'err');
   btnReg.disabled = myName.disabled = true;
 
-  // Добавляем префикс, чтобы не пересекаться с чужими пользователями на публичном сервере
-  peer = new Peer('alex-chat-' + id);
+  const pHost = ['0', 'peerjs', 'com'].join('.');
+  const turnHost = ['global', 'relay', 'metered', 'ca'].join('.');
+
+  peer = new Peer('alex-chat-' + id, {
+    host: pHost,
+    port: 443,
+    path: '/',
+    secure: true,
+    config: {
+      iceServers: [
+        { urls: 'stun:' + ['stun', 'l', 'google', 'com'].join('.') + ':19302' },
+        { urls: 'turn:' + turnHost + ':443?transport=tcp', username: 'e8dd65b92f62d3e365b07869', credential: '32f028489c6a31d8' }
+      ]
+    }
+  });
 
   peer.on('open', () => {
     log('Вы в сети под именем: ' + id + '. Ждём входящее подключение или введите имя друга.');
     callBox.style.display = 'block';
   });
 
-  // Если друг сам подключился к нам
   peer.on('connection', incoming => {
     log('Входящее подключение от друга!');
     setupConn(incoming);
   });
 
   peer.on('error', err => {
-    log('Ошибка: ' + err.type, 'err');
+    log('Ошибка PeerJS: ' + err.type + ' (' + err.message + ')', 'err');
     btnReg.disabled = myName.disabled = false;
   });
 };
 
-// Шаг 2: Подключение к другу по его имени
 btnCall.onclick = () => {
   const target = peerName.value.trim();
   if (!target) return;
@@ -108,7 +117,6 @@ btnCall.onclick = () => {
   setupConn(peer.connect('alex-chat-' + target));
 };
 
-// Отправка текста
 const sendMsg = () => {
   const txt = msg.value.trim();
   if (txt && conn && conn.open) {
