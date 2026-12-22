@@ -1,146 +1,160 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>P2P Чат</title>
-<style>
-  body { font-family: sans-serif; max-width: 480px; margin: 15px auto; padding: 0 12px; }
-  button { padding: 12px; margin: 6px 0; cursor: pointer; background: #0056b3; color: #fff; border: none; border-radius: 6px; font-size: 15px; width: 100%; }
-  button.green { background: #218838; }
-  button:disabled { background: #ccc; }
-  textarea { width: 100%; box-sizing: border-box; height: 65px; margin-top: 6px; font-family: monospace; font-size: 12px; padding: 8px; border: 1px solid #bbb; border-radius: 4px; }
-  #chat { border: 1px solid #ccc; height: 260px; overflow-y: auto; padding: 10px; margin: 12px 0; background: #f9f9f9; border-radius: 6px; }
-  .me { color: #0056b3; margin-bottom: 6px; } .peer { color: #218838; margin-bottom: 6px; }
-  .sys { color: #666; font-style: italic; font-size: 13px; margin-bottom: 4px; }
-  .box { background: #eef2f5; padding: 12px; border-radius: 8px; margin-bottom: 10px; }
-  .hide { display: none; }
-</style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>P2P WebRTC Чат</title>
+  <style>
+    body { font-family: sans-serif; max-width: 600px; margin: 20px auto; padding: 0 15px; line-height: 1.5; }
+    textarea { width: 100%; height: 70px; margin-top: 5px; font-family: monospace; font-size: 12px; box-sizing: border-box; }
+    button { padding: 8px 14px; margin-top: 5px; cursor: pointer; }
+    #chatBox { border: 1px solid #ccc; height: 250px; overflow-y: auto; padding: 10px; margin: 15px 0; background: #f9f9f9; }
+    .msg-me { color: #0056b3; margin-bottom: 5px; }
+    .msg-peer { color: #218838; margin-bottom: 5px; }
+    .sys { color: #666; font-style: italic; font-size: 13px; }
+    .err { color: #c00; font-weight: bold; font-size: 13px; }
+    .step { background: #eef2f5; padding: 10px; border-radius: 6px; margin-bottom: 15px; }
+  </style>
 </head>
 <body>
-<h3 style="margin-top:0;">Приватный P2P Чат</h3>
 
-<div id="stepStart" class="box">
-  <button id="btnStart">1. Создать приглашение (Я начинаю)</button>
-  <div style="text-align:center; margin: 6px 0; color: #555; font-size: 13px;">— или если прислали код —</div>
-  <textarea id="inOffer" placeholder="Вставьте сюда код/ссылку от друга..."></textarea>
-  <button id="btnAcceptOffer" class="green">2. Принять приглашение</button>
-</div>
+  <h2>P2P Чат (WebRTC)</h2>
 
-<div id="stepShare" class="box hide">
-  <div id="shareTitle" style="font-size:14px;"><strong>Отправьте этот код/ссылку собеседнику:</strong></div>
-  <button id="btnCopy" class="green">Скопировать и отправить</button>
-</div>
+  <div class="step">
+    <strong>Шаг 1. Подключение:</strong><br>
+    <button id="btnCreate">1. Создать приглашение (Я — инициатор)</button>
+    <textarea id="localSDP" placeholder="Здесь появится ваш код для отправки собеседнику..." readonly></textarea>
+  </div>
 
-<div id="stepAnswer" class="box hide">
-  <div style="font-size:14px;"><strong>Вставьте ответный код от собеседника:</strong></div>
-  <textarea id="inAnswer" placeholder="Вставьте сюда ответ..."></textarea>
-  <button id="btnFinish">Подключиться</button>
-</div>
+  <div class="step">
+    <strong>Шаг 2. Ввод кода от собеседника:</strong><br>
+    <textarea id="remoteSDP" placeholder="Вставьте сюда код, который прислал собеседник..."></textarea>
+    <button id="btnAccept">2. Принять код</button>
+  </div>
 
-<div id="chat"><div class="sys">Готов к работе. Выберите действие выше.</div></div>
+  <div id="chatBox"><div class="sys">Статус: Готов к работе. Нажмите «Создать приглашение» или вставьте код.</div></div>
 
-<div style="display:flex;gap:8px;">
-  <input type="text" id="msg" placeholder="Сообщение..." style="flex:1;padding:10px;font-size:15px;border:1px solid #ccc;border-radius:6px;" disabled>
-  <button id="send" style="width:auto;margin:0;padding:10px 16px;" disabled>→</button>
-</div>
+  <div style="display: flex; gap: 6px;">
+    <input type="text" id="msgInput" placeholder="Введите сообщение..." style="flex: 1; padding: 8px;" disabled>
+    <button id="btnSend" style="margin-top: 0;" disabled>Отправить</button>
+  </div>
 
-<script>
-const chat = document.getElementById('chat'), stepStart = document.getElementById('stepStart'),
-      stepShare = document.getElementById('stepShare'), stepAnswer = document.getElementById('stepAnswer'),
-      btnCopy = document.getElementById('btnCopy'), inOffer = document.getElementById('inOffer'),
-      inAnswer = document.getElementById('inAnswer'), msg = document.getElementById('msg'), send = document.getElementById('send');
+  <script>
+    const chatBox = document.getElementById('chatBox');
+    const localSDP = document.getElementById('localSDP');
+    const remoteSDP = document.getElementById('remoteSDP');
+    const msgInput = document.getElementById('msgInput');
+    const btnSend = document.getElementById('btnSend');
 
-const log = (t, c = 'sys') => {
-  const d = document.createElement('div'); d.className = c; d.textContent = t;
-  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
-};
+    function log(text, cls = 'sys') {
+      const div = document.createElement('div');
+      div.className = cls;
+      div.textContent = text;
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
 
-const encode = o => btoa(JSON.stringify(o)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-const decode = s => { s = s.replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4) s+='='; return JSON.parse(atob(s)); };
+    const host1 = ['stun', 'l', 'google', 'com'].join('.');
+    const host2 = ['stun', 'stunprotocol', 'org'].join('.');
 
-const stun = 'stun:' + ['stun','l','google','com'].join('.') + ':19302';
-const pc = new RTCPeerConnection({ iceServers: [{ urls: stun }] });
-let dc, shareLink = '', mode = '', timer;
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: 'stun:' + host1 + ':19302' },
+        { urls: 'stun:' + host2 + ':3478' }
+      ]
+    });
 
-function bindDC(ch) {
-  dc = ch;
-  dc.onopen = () => {
-    stepStart.classList.add('hide'); stepShare.classList.add('hide'); stepAnswer.classList.add('hide');
-    msg.disabled = send.disabled = false; msg.focus();
-    log('Соединение установлено! Можно общаться.');
-  };
-  dc.onmessage = e => log('Собеседник: ' + e.data, 'peer');
-  dc.onclose = () => { log('Собеседник отключился.'); msg.disabled = send.disabled = true; };
-}
+    let dataChannel;
+    let iceTimer;
+    let candidateCount = 0;
 
-function showLink() {
-  clearTimeout(timer);
-  if (shareLink || !pc.localDescription) return;
-  const base = location.href.split('#')[0];
-  shareLink = base + '#' + mode + '=' + encode(pc.localDescription);
-  stepShare.classList.remove('hide');
+    function finishGathering() {
+      clearTimeout(iceTimer);
+      if (!localSDP.value && pc && pc.localDescription) {
+        localSDP.value = btoa(JSON.stringify(pc.localDescription));
+        log('Код готов (найдено адресов: ' + candidateCount + '). Скопируйте его из верхнего поля.');
+      }
+    }
 
-  if (mode === 'offer') {
-    stepAnswer.classList.remove('hide');
-    log('Приглашение готово! Нажмите зелёную кнопку и отправьте другу.');
-  } else {
-    document.getElementById('shareTitle').innerHTML = '<strong>Отправьте ответный код обратно инициатору:</strong>';
-    btnCopy.textContent = 'Скопировать ответ';
-    log('Ответ готов! Скопируйте и отправьте обратно.');
-  }
-}
+    function setupDataChannel(channel) {
+      dataChannel = channel;
+      dataChannel.onopen = () => {
+        log('Соединение установлено! Можно общаться.');
+        msgInput.disabled = false;
+        btnSend.disabled = false;
+        msgInput.focus();
+      };
+      dataChannel.onmessage = (e) => log('Собеседник: ' + e.data, 'msg-peer');
+      dataChannel.onclose = () => {
+        log('Соединение закрыто.');
+        msgInput.disabled = true;
+        btnSend.disabled = true;
+      };
+    }
 
-async function processOffer(rawText) {
-  const code = rawText.includes('#offer=') ? rawText.split('#offer=')[1].trim() : rawText.trim();
-  if (!code) return;
-  stepStart.classList.add('hide');
-  log('Обработка приглашения...');
-  await pc.setRemoteDescription(decode(code));
-  mode = 'answer';
-  await pc.setLocalDescription(await pc.createAnswer());
-  timer = setTimeout(showLink, 2000);
-}
+    pc.onicecandidate = (e) => {
+      if (e.candidate) {
+        candidateCount++;
+      } else {
+        finishGathering();
+      }
+    };
 
-pc.onicecandidate = e => { if (!e.candidate) showLink(); };
-pc.ondatachannel = e => bindDC(e.channel);
+    pc.oniceconnectionstatechange = () => {
+      log('Статус ICE: ' + pc.iceConnectionState);
+    };
 
-window.onload = () => {
-  if (location.hash.startsWith('#offer=')) processOffer(location.hash);
-};
+    pc.ondatachannel = (e) => setupDataChannel(e.channel);
 
-document.getElementById('btnAcceptOffer').onclick = () => processOffer(inOffer.value);
+    // 1. Создание Offer
+    document.getElementById('btnCreate').onclick = async () => {
+      try {
+        localSDP.value = '';
+        candidateCount = 0;
+        setupDataChannel(pc.createDataChannel('chat'));
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        log('Сбор сетевых адресов...');
+        iceTimer = setTimeout(finishGathering, 3000);
+      } catch (err) {
+        log('Ошибка создания приглашения: ' + err.message, 'err');
+      }
+    };
 
-document.getElementById('btnStart').onclick = async () => {
-  stepStart.classList.add('hide');
-  log('Создание приглашения...');
-  mode = 'offer';
-  bindDC(pc.createDataChannel('c'));
-  await pc.setLocalDescription(await pc.createOffer());
-  timer = setTimeout(showLink, 2000);
-};
+    // 2. Обработка входящего кода
+    document.getElementById('btnAccept').onclick = async () => {
+      try {
+        const raw = remoteSDP.value.trim();
+        if (!raw) return log('Поле для кода пустое!', 'err');
+        
+        const desc = JSON.parse(atob(raw));
+        await pc.setRemoteDescription(desc);
+        log('Код собеседника принят.');
 
-btnCopy.onclick = async () => {
-  if (navigator.share && /Android|iPhone|iPad/i.test(navigator.userAgent)) {
-    try { await navigator.share({ title: 'P2P Чат', text: shareLink }); return; } catch (e) {}
-  }
-  navigator.clipboard.writeText(shareLink);
-  const old = btnCopy.textContent;
-  btnCopy.textContent = 'Скопировано!';
-  setTimeout(() => btnCopy.textContent = old, 2000);
-};
+        if (desc.type === 'offer') {
+          localSDP.value = '';
+          candidateCount = 0;
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          log('Генерация ответного кода...');
+          iceTimer = setTimeout(finishGathering, 3000);
+        }
+      } catch (err) {
+        log('Ошибка при чтении кода: ' + err.message, 'err');
+      }
+    };
 
-document.getElementById('btnFinish').onclick = async () => {
-  const val = inAnswer.value.trim();
-  const code = val.includes('#answer=') ? val.split('#answer=')[1] : val;
-  if (!code) return;
-  await pc.setRemoteDescription(decode(code));
-  log('Подключение...');
-};
+    // Отправка сообщения
+    function sendMessage() {
+      const text = msgInput.value.trim();
+      if (!text || !dataChannel) return;
+      dataChannel.send(text);
+      log('Вы: ' + text, 'msg-me');
+      msgInput.value = '';
+    }
 
-const sendMsg = () => { if (msg.value.trim() && dc) { dc.send(msg.value.trim()); log('Вы: ' + msg.value.trim(), 'me'); msg.value = ''; } };
-send.onclick = sendMsg;
-msg.onkeypress = e => { if (e.key === 'Enter') sendMsg(); };
-</script>
+    btnSend.onclick = sendMessage;
+    msgInput.onkeypress = (e) => { if (e.key === 'Enter') sendMessage(); };
+  </script>
 </body>
 </html>
