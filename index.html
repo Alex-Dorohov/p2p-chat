@@ -10,6 +10,7 @@ body{font-family:sans-serif;max-width:600px;margin:20px auto;padding:0 15px;line
 input{padding:8px;border:1px solid #ccc;border-radius:4px;flex:1;min-width:130px}
 button{padding:8px 16px;cursor:pointer;background:#0056b3;color:#fff;border:none;border-radius:4px}
 button:disabled{background:#999;cursor:not-allowed}
+#btnLeave{background:#c82333;display:none}
 #chatBox{border:1px solid #ccc;height:300px;overflow-y:auto;padding:10px;margin-bottom:10px;background:#f9f9f9;border-radius:6px}
 .msg-me{color:#0056b3;margin-bottom:6px}
 .msg-peer{color:#218838;margin-bottom:6px}
@@ -23,6 +24,7 @@ button:disabled{background:#999;cursor:not-allowed}
   <input type="text" id="nameInput" placeholder="Ваше имя...">
   <input type="password" id="secretInput" placeholder="Общий пароль...">
   <button id="btnJoin">Войти</button>
+  <button id="btnLeave">Выйти</button>
 </div>
 <div id="chatBox"><div class="sys">Введите имя и одинаковый пароль на двух устройствах.</div></div>
 <div style="display:flex;gap:8px">
@@ -32,7 +34,7 @@ button:disabled{background:#999;cursor:not-allowed}
 
 <script>
 const $=id=>document.getElementById(id);
-const chatBox=$('chatBox'),nameInput=$('nameInput'),secretInput=$('secretInput'),btnJoin=$('btnJoin'),msgInput=$('msgInput'),btnSend=$('btnSend');
+const chatBox=$('chatBox'),nameInput=$('nameInput'),secretInput=$('secretInput'),btnJoin=$('btnJoin'),btnLeave=$('btnLeave'),msgInput=$('msgInput'),btnSend=$('btnSend');
 function log(t,c='sys'){const d=document.createElement('div');d.className=c;d.textContent=t;chatBox.appendChild(d);chatBox.scrollTop=chatBox.scrollHeight;}
 
 const SRV=[
@@ -42,8 +44,9 @@ const SRV=[
   'https://'+'ntfy.sh'
 ];
 
-const myId='u-'+Math.random().toString(36).slice(2,10);
-let myName='Аноним',topic='',pc=null,dc=null,key=null,offerSent=false,seen=new Set(),es=null,srvIdx=0,helloTmr=null,isJoined=false;
+let myId='',myName='Аноним',topic='',pc=null,dc=null,key=null,offerSent=false,seen=new Set(),es=null,srvIdx=0,helloTmr=null,isJoined=false,active=false;
+
+function genId(){ return 'u-'+Math.random().toString(36).slice(2,10); }
 
 async function derive(pwd){
   const enc=new TextEncoder();
@@ -71,6 +74,7 @@ async function decO(r){
 }
 
 async function sendSig(o){
+  if(!active) return false;
   const c=await encO({...o,ts:Date.now()});
   const s=SRV[srvIdx];
   try{
@@ -85,6 +89,7 @@ async function sendSig(o){
 }
 
 function switchServer(){
+  if(!active) return;
   isJoined=false;
   if(es) es.close();
   clearInterval(helloTmr);
@@ -107,10 +112,23 @@ function initPC(){
   pc=new RTCPeerConnection({iceServers:[{urls:'stun:'+g+':19302'},{urls:'stun:'+sp+':3478'}]});
   pc.ondatachannel=e=>setupDC(e.channel);
   pc.oniceconnectionstatechange=()=>{
-    if(pc.iceConnectionState==='failed'){
+    if(pc && pc.iceConnectionState==='failed'){
       log('Не удалось установить прямое соединение (NAT блокирует P2P).','err');
     }
   };
+}
+
+// Возврат оставшегося участника в режим ожидания нового собеседника
+function resetToWait(reasonMsg){
+  if(!active) return;
+  msgInput.disabled=true;btnSend.disabled=true;
+  if(dc){ dc.onclose=null; dc.close(); dc=null; }
+  if(pc){ pc.close(); pc=null; }
+  offerSent=false;
+  myId=genId();
+  if(reasonMsg) log(reasonMsg, 'err');
+  log('Возврат в режим ожидания собеседника...', 'sys');
+  connectSSE();
 }
 
 function setupDC(ch){
@@ -124,16 +142,20 @@ function setupDC(ch){
   dc.onmessage=async e=>{
     try{
       const m=await decO(e.data);
+      if(m.type === 'bye'){
+        resetToWait((m.n||'Собеседник')+' покинул(а) чат.');
+        return;
+      }
       log((m.n||'Собеседник')+': '+m.tx,'msg-peer');
     }catch{log('Ошибка расшифровки!','err');}
   };
   dc.onclose=()=>{
-    log('Соединение закрыто.');
-    msgInput.disabled=true;btnSend.disabled=true;
+    if(active) resetToWait('Собеседник отключился.');
   };
 }
 
 async function handleSig(raw){
+  if(!active) return;
   try{
     const p=await decO(raw);
     if(p.s===myId||(p.ts&&Math.abs(Date.now()-p.ts)>60000))return;
@@ -161,20 +183,22 @@ async function handleSig(raw){
 }
 
 function connectSSE(){
+  if(!active) return;
   if(es) es.close();
   isJoined=false;
   const s = SRV[srvIdx];
   log('Подключение к каналу #' + (srvIdx + 1) + '...');
-  es = new EventSource(s + '/' + topic + '/sse?since=30s');
+  // since=5s чтобы не цеплять старые пакеты от только что завершенной сессии
+  es = new EventSource(s + '/' + topic + '/sse?since=5s');
 
   es.onopen = async () => {
-    if(isJoined) return;
+    if(isJoined || !active) return;
     isJoined = true;
     log('В комнате! Ожидание собеседника...');
     await sendSig({s:myId,n:myName,t:'hello'});
     clearInterval(helloTmr);
     helloTmr = setInterval(() => {
-      if(!dc || dc.readyState!=='open') sendSig({s:myId,n:myName,t:'hello'});
+      if(active && (!dc || dc.readyState!=='open')) sendSig({s:myId,n:myName,t:'hello'});
     }, 8000);
   };
 
@@ -189,7 +213,7 @@ function connectSSE(){
   };
 
   es.onerror = () => {
-    if(dc && dc.readyState==='open') return;
+    if(!active || (dc && dc.readyState==='open')) return;
     log('Обрыв канала #' + (srvIdx + 1) + ', переключение...', 'sys');
     switchServer();
   };
@@ -199,11 +223,38 @@ btnJoin.onclick=async()=>{
   const pwd=secretInput.value.trim();
   if(!pwd)return log('Введите пароль!','err');
   myName=nameInput.value.trim()||'Аноним';
-  btnJoin.disabled=true;secretInput.disabled=true;nameInput.disabled=true;
+  myId=genId();
+  active=true;offerSent=false;isJoined=false;seen.clear();
+  btnJoin.style.display='none';
+  btnLeave.style.display='inline-block';
+  secretInput.disabled=true;nameInput.disabled=true;
   const sec=await derive(pwd);topic=sec.t;key=sec.ak;
   log('Вход как «'+myName+'»...');
   connectSSE();
 };
+
+async function leaveChat(silent=false){
+  if(!active) return;
+  active=false;
+  clearInterval(helloTmr);
+  if(dc && dc.readyState==='open'){
+    try{ dc.send(await encO({type:'bye',n:myName})); }catch{}
+  }
+  setTimeout(()=>{
+    if(es) es.close();
+    if(dc){ dc.onclose=null; dc.close(); }
+    if(pc) pc.close();
+    dc=null;pc=null;es=null;offerSent=false;isJoined=false;
+    btnLeave.style.display='none';
+    btnJoin.style.display='inline-block';
+    secretInput.disabled=false;nameInput.disabled=false;
+    msgInput.disabled=true;btnSend.disabled=true;
+    if(!silent) log('Вы вышли из чата.');
+  }, 100);
+}
+
+btnLeave.onclick=()=>leaveChat(false);
+window.addEventListener('beforeunload',()=>leaveChat(true));
 
 async function sendMsg(){
   const tx=msgInput.value.trim();
