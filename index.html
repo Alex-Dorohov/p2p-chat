@@ -36,16 +36,14 @@ const chatBox=$('chatBox'),nameInput=$('nameInput'),secretInput=$('secretInput')
 function log(t,c='sys'){const d=document.createElement('div');d.className=c;d.textContent=t;chatBox.appendChild(d);chatBox.scrollTop=chatBox.scrollHeight;}
 
 const SRV=[
-  'https://'+'ntfy.tedomum.net',
-  'https://'+'ntfy.nerdvpn.de',
-  'https://'+'ntfy.1337.cx',
   'https://'+'ntfy.envs.net',
   'https://'+'ntfy.adminforge.de',
+  'https://'+'ntfy.tedomum.net',
   'https://'+'ntfy.sh'
 ];
 
 const myId='u-'+Math.random().toString(36).slice(2,10);
-let myName='Аноним',topic='',tmr=null,pc=null,dc=null,key=null,isInit=false,seen=new Set();
+let myName='Аноним',topic='',pc=null,dc=null,key=null,offerSent=false,seen=new Set(),es=null,srvIdx=0,helloTmr=null,isJoined=false;
 
 async function derive(pwd){
   const enc=new TextEncoder();
@@ -74,14 +72,24 @@ async function decO(r){
 
 async function sendSig(o){
   const c=await encO({...o,ts:Date.now()});
-  for(const s of SRV){
-    try{
-      const r=await fetch(s+'/'+topic,{method:'POST',body:c});
-      if(r.ok)return true;
-    }catch{}
+  const s=SRV[srvIdx];
+  try{
+    const r=await fetch(s+'/'+topic,{method:'POST',body:c});
+    if(r.ok) return true;
+    log('Сервер #'+(srvIdx+1)+' отклонил отправку (код '+r.status+'), меняю сервер...','err');
+  }catch(e){
+    log('Ошибка отправки на сервер #'+(srvIdx+1)+', меняю сервер...','err');
   }
-  log('Все сигнальные серверы временно заняты. Попробуйте через минуту.','err');
+  switchServer();
   return false;
+}
+
+function switchServer(){
+  isJoined=false;
+  if(es) es.close();
+  clearInterval(helloTmr);
+  srvIdx = (srvIdx + 1) % SRV.length;
+  setTimeout(connectSSE, 1500);
 }
 
 function fullSDP(p){
@@ -93,16 +101,23 @@ function fullSDP(p){
 }
 
 function initPC(){
+  if(pc) pc.close();
   const g=['stun','l','google','com'].join('.');
   const sp=['stun','stunprotocol','org'].join('.');
   pc=new RTCPeerConnection({iceServers:[{urls:'stun:'+g+':19302'},{urls:'stun:'+sp+':3478'}]});
   pc.ondatachannel=e=>setupDC(e.channel);
+  pc.oniceconnectionstatechange=()=>{
+    if(pc.iceConnectionState==='failed'){
+      log('Не удалось установить прямое соединение (NAT блокирует P2P).','err');
+    }
+  };
 }
 
 function setupDC(ch){
   dc=ch;
   dc.onopen=()=>{
-    clearInterval(tmr);
+    clearInterval(helloTmr);
+    if(es) es.close();
     log('Защищенное P2P-соединение установлено!');
     msgInput.disabled=false;btnSend.disabled=false;msgInput.focus();
   };
@@ -122,37 +137,62 @@ async function handleSig(raw){
   try{
     const p=await decO(raw);
     if(p.s===myId||(p.ts&&Math.abs(Date.now()-p.ts)>60000))return;
-    if(p.t==='hello'&&!isInit){
-      isInit=true;if(!pc)initPC();log('Собеседник найден, отправка приглашения...');
-      setupDC(pc.createDataChannel('chat'));
-      await pc.setLocalDescription(await pc.createOffer());
-      await sendSig({s:myId,t:'offer',sdp:await fullSDP(pc)});
+    if(p.t==='hello'){
+      if(!offerSent && myId > p.s){
+        offerSent=true;initPC();
+        log('Собеседник «'+(p.n||'Аноним')+'» найден, отправка приглашения...');
+        setupDC(pc.createDataChannel('chat'));
+        await pc.setLocalDescription(await pc.createOffer());
+        await sendSig({s:myId,t:'offer',sdp:await fullSDP(pc)});
+      }else if(!offerSent){
+        await sendSig({s:myId,n:myName,t:'hello'});
+      }
     }else if(p.t==='offer'){
-      if(isInit&&myId>p.s)return;
-      isInit=true;if(!pc)initPC();log('Приглашение получено, ответ...');
+      offerSent=true;initPC();
+      log('Приглашение получено, отправка ответа...');
       await pc.setRemoteDescription(new RTCSessionDescription(p.sdp));
       await pc.setLocalDescription(await pc.createAnswer());
       await sendSig({s:myId,t:'answer',sdp:await fullSDP(pc)});
     }else if(p.t==='answer'&&pc&&pc.signalingState==='have-local-offer'){
+      log('Ответ получен, установка прямого канала...');
       await pc.setRemoteDescription(new RTCSessionDescription(p.sdp));
     }
   }catch{}
 }
 
-async function poll(s){
-  if(dc&&dc.readyState==='open')return;
-  try{
-    const r=await fetch(s+'/'+topic+'/json?poll=1&since=60s');
-    if(!r.ok)return;
-    for(const l of(await r.text()).split('\n')){
-      if(!l.trim())continue;
-      const o=JSON.parse(l);
-      if(o.id&&!seen.has(o.id)){
+function connectSSE(){
+  if(es) es.close();
+  isJoined=false;
+  const s = SRV[srvIdx];
+  log('Подключение к каналу #' + (srvIdx + 1) + '...');
+  es = new EventSource(s + '/' + topic + '/sse?since=30s');
+
+  es.onopen = async () => {
+    if(isJoined) return;
+    isJoined = true;
+    log('В комнате! Ожидание собеседника...');
+    await sendSig({s:myId,n:myName,t:'hello'});
+    clearInterval(helloTmr);
+    helloTmr = setInterval(() => {
+      if(!dc || dc.readyState!=='open') sendSig({s:myId,n:myName,t:'hello'});
+    }, 8000);
+  };
+
+  es.onmessage = async (e) => {
+    try{
+      const o = JSON.parse(e.data);
+      if(o.id && !seen.has(o.id)){
         seen.add(o.id);
-        if(o.event==='message'&&o.message)await handleSig(o.message);
+        if(o.event==='message' && o.message) await handleSig(o.message);
       }
-    }
-  }catch{}
+    }catch{}
+  };
+
+  es.onerror = () => {
+    if(dc && dc.readyState==='open') return;
+    log('Обрыв канала #' + (srvIdx + 1) + ', переключение...', 'sys');
+    switchServer();
+  };
 }
 
 btnJoin.onclick=async()=>{
@@ -162,9 +202,7 @@ btnJoin.onclick=async()=>{
   btnJoin.disabled=true;secretInput.disabled=true;nameInput.disabled=true;
   const sec=await derive(pwd);topic=sec.t;key=sec.ak;
   log('Вход как «'+myName+'»...');
-  for(const s of SRV){await poll(s);if(isInit)break;}
-  if(!isInit&&await sendSig({s:myId,t:'hello'}))log('В комнате! Ожидание собеседника...');
-  tmr=setInterval(async()=>{for(const s of SRV)await poll(s);},2000);
+  connectSSE();
 };
 
 async function sendMsg(){
